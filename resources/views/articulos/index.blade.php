@@ -20,7 +20,7 @@
     </div>
 </div>
 
-<div class="card">
+<div class="card" style="flex-shrink:0">
     <div class="card-body" style="padding:16px 20px">
         <form method="GET" action="{{ route('articulos.index') }}" id="art-form" class="homo-filter-bar">
             <input type="hidden" name="per_page" id="per_page_input" value="{{ request('per_page', 50) }}">
