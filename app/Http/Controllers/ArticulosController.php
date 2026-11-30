@@ -846,6 +846,7 @@ class ArticulosController extends Controller
 
             $branchesMap = $this->connectionManager->getActiveBranches()->pluck('name', 'code')->toArray();
             $branchStats = [];
+            $branchExistingCols = [];
             foreach ($branchesSelected as $suc) {
                 if (isset($branchesMap[$suc])) {
                     $branchStats[$suc] = ['ok' => 0, 'fail' => 0, 'errors' => []];
@@ -1100,8 +1101,8 @@ class ArticulosController extends Controller
                                 'historial_id' => $historialId,
                                 'clave' => $canonicalClave,
                                 'columna' => $field,
-                                'valor_anterior' => (string)$oldVal,
-                                'valor_nuevo' => (string)$newVal,
+                                'valor_anterior' => $oldVal === null ? null : (string)$oldVal,
+                                'valor_nuevo' => $newVal === null ? null : (string)$newVal,
                                 'sucursal' => 'maestro'
                             ];
                         }
@@ -1124,7 +1125,12 @@ class ArticulosController extends Controller
 
                                 if ($sucCurrent) {
                                     $sucClaveReal = $sucCurrent->Clave_Articulo;
-                                    foreach ($updateDataBranch as $fieldPascal => $newVal) {
+                                    if (!isset($branchExistingCols[$suc])) {
+                                        $branchExistingCols[$suc] = array_flip($connection->getSchemaBuilder()->getColumnListing('articulo'));
+                                    }
+                                    $sucUpdateData = array_intersect_key($updateDataBranch, $branchExistingCols[$suc]);
+
+                                    foreach ($sucUpdateData as $fieldPascal => $newVal) {
                                         $oldVal = $sucCurrent->{$fieldPascal} ?? null;
                                         $fieldSnake = array_search($fieldPascal, $branchFieldMap, true) ?: $fieldPascal;
                                         $isDiff = false;
@@ -1139,16 +1145,18 @@ class ArticulosController extends Controller
                                                 'historial_id' => $historialId,
                                                 'clave' => $sucClaveReal,
                                                 'columna' => $fieldPascal,
-                                                'valor_anterior' => (string)$oldVal,
-                                                'valor_nuevo' => (string)$newVal,
+                                                'valor_anterior' => $oldVal === null ? null : (string)$oldVal,
+                                                'valor_nuevo' => $newVal === null ? null : (string)$newVal,
                                                 'sucursal' => $suc
                                             ];
                                         }
                                     }
                                     // Actualizar Sucursal
-                                    $connection->table('articulo')
-                                        ->where('Clave_Articulo', $sucClaveReal)
-                                        ->update($updateDataBranch);
+                                    if (!empty($sucUpdateData)) {
+                                        $connection->table('articulo')
+                                            ->where('Clave_Articulo', $sucClaveReal)
+                                            ->update($sucUpdateData);
+                                    }
                                 } else {
                                     $noExisteEn[] = $branchesMap[$suc] ?? $suc;
                                 }
@@ -2562,23 +2570,46 @@ class ArticulosController extends Controller
                 ->where('historial_id', $id)
                 ->get();
 
+            $numericasMaster = $this->columnasNumericasCsv();
+            [, , $branchFieldMap] = $this->getMappingResources();
+            $numericasBranch = [];
+            foreach ($numericasMaster as $nf) {
+                if (isset($branchFieldMap[$nf])) {
+                    $numericasBranch[$branchFieldMap[$nf]] = true;
+                }
+            }
+            $fechasMaster = ['fecha_costo_act_p', 'fecha_ult_compra', 'fecha_compra_ant', 'fecha_alta'];
+            $fechasBranch = ['Fecha_Costo_Act_P', 'Fecha_Ult_Compra', 'Fecha_Compra_Ant', 'Fecha_Alta'];
+
             // Revertir cada cambio
             foreach ($detalles as $log) {
                 // Paso 3: los artículos creados por la carga no se borran al revertir (solo se regresan valores)
                 if (str_starts_with((string)$log->columna, 'TODAS (')) continue;
+
+                $valAnt = $log->valor_anterior;
+
                 if ($log->sucursal === 'maestro') {
+                    // Si una columna numérica o de fecha se guardó como '' cuando su valor original era NULL
+                    if ($valAnt === '' && (in_array($log->columna, $numericasMaster, true) || in_array($log->columna, $fechasMaster, true))) {
+                        $valAnt = null;
+                    }
                     // Restaurar en Maestro
                     DbMasterArticle::where('clave', $log->clave)->update([
-                        $log->columna => $log->valor_anterior
+                        $log->columna => $valAnt
                     ]);
                 } else {
                     // Restaurar en Sucursal
                     try {
+                        if ($valAnt === '' && isset($numericasBranch[$log->columna])) {
+                            $valAnt = 0;
+                        } elseif ($valAnt === '' && in_array($log->columna, $fechasBranch, true)) {
+                            $valAnt = '1901-01-01';
+                        }
                         $connection = $this->connectionManager->connect($log->sucursal);
                         $connection->table('articulo')
                             ->where('Clave_Articulo', $log->clave)
                             ->update([
-                                $log->columna => $log->valor_anterior
+                                $log->columna => $valAnt
                             ]);
                     } catch (Throwable $e) {
                         // Si falla una sucursal, intentamos seguir con las demás
@@ -2892,6 +2923,9 @@ class ArticulosController extends Controller
                     if ($customColor !== '' && $customColor !== null) {
                         $localBranchData['Color'] = (int) $customColor;
                     }
+
+                    $existingCols = $conn->getSchemaBuilder()->getColumnListing('articulo');
+                    $localBranchData = array_intersect_key($localBranchData, array_flip($existingCols));
 
                     $conn->table('articulo')->insert($localBranchData);
                     $successfulBranchCodes[] = $branch->code;
